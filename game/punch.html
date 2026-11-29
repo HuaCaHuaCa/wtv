@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>解气拳王</title>
+<style>
+  html,body{margin:0;height:100%;background:#1d1630;color-scheme:dark;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+  canvas{display:block;width:100%;height:100%}
+</style>
+</head><body>
+<canvas id="c"></canvas>
+<script>
+// 解气拳王 原型：点对手出拳，上滑=上勾拳，左右滑=闪避（对手头顶出现"!"时）
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let W,H,U;
+function resize(){const d=devicePixelRatio||1;W=cv.clientWidth||innerWidth;H=cv.clientHeight||innerHeight;
+  cv.width=W*d;cv.height=H*d;ctx.setTransform(d,0,0,d,0,0);U=Math.min(W,H*0.62)/400;}
+addEventListener('resize',resize);resize();
+const R=(a,b)=>a+Math.random()*(b-a), pick=a=>a[Math.random()*a.length|0];
+const FONT='system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif';
+
+let ac;function snd(f,d=.1,t='square',v=.12,slide=0){try{ac=ac||new AudioContext();const o=ac.createOscillator(),g=ac.createGain();
+  o.type=t;o.frequency.setValueAtTime(f,ac.currentTime);if(slide)o.frequency.exponentialRampToValueAtTime(Math.max(30,f*slide),ac.currentTime+d);
+  g.gain.setValueAtTime(v,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+d);}catch(e){}}
+const sfx={jab:()=>snd(160,.09,'square',.15,.4),upper:()=>{snd(110,.2,'sawtooth',.18,.3);snd(60,.25,'sine',.2,.5)},
+  block:()=>snd(500,.06,'triangle',.08),hurt:()=>snd(90,.3,'sawtooth',.15,.5),dodge:()=>snd(700,.12,'sine',.08,1.8),
+  horn:()=>{snd(420,.25,'square',.08);snd(530,.25,'square',.06)},noise:()=>{for(let i=0;i<4;i++)setTimeout(()=>snd(R(300,1200),.08,'sawtooth',.04),i*60)},
+  ko:()=>{[523,659,784,1046].forEach((f,i)=>setTimeout(()=>snd(f,.25,'triangle',.12),i*110))}};
+
+// ---------- 对手数据 ----------
+const FOES=[
+ {id:'boss',name:'画大饼老板',tag:'"这个需求很简单"',col:'#f4a261',hp:120,atkGap:[2.2,3.4],
+  hitLines:['年轻人要有格局！','这个月先不发了','我是为你好','格局打开！','下周一要'],atkLine:'接住这张饼！',
+  koLine:'……好吧，明天放假',skill:'举起大饼挡拳，打碎大饼才能打到他'},
+ {id:'driver',name:'插队司机',tag:'"我就插一下"',col:'#e63946',hp:100,atkGap:[2,3],
+  hitLines:['我赶时间！','会不会开车啊','我就插一下','嘀嘀嘀！','你挡我道了'],atkLine:'嘀————！',
+  koLine:'罚单贴满了，扣 12 分',skill:'开车左右乱窜，看准了再打'},
+ {id:'speaker',name:'外放视频的人',tag:'"哈哈哈哈哈"',col:'#8ecae6',hp:110,atkGap:[2.4,3.6],
+  hitLines:['哈哈哈哈哈','你听这个','家人们谁懂啊','音量拉满','不就听个视频'],atkLine:'外放 MAX！',
+  koLine:'……世界安静了',skill:'外放时屏幕会抖，打他的手机能直接静音'}];
+
+let best={};try{best=JSON.parse(localStorage.getItem('punchBest')||'{}')}catch(e){}
+let S={mode:'menu'},parts=[],texts=[],shake=0,hitstop=0,slow=1,flash=0;
+
+function start(f){
+  S={mode:'fight',foe:f,hp:f.hp,php:100,t:0,x:W/2,tx:W/2,sq:0,sqv:0,tilt:0,tiltv:0,
+     atkT:R(...f.atkGap),tele:0,dodged:false,dodgeDir:0,dodgeT:0,
+     shield:0,shieldT:4,noise:0,noiseT:3.5,lane:0,
+     punches:0,hits:0,combo:0,maxCombo:0,gloves:[{p:0,x:0,y:0},{p:0,x:0,y:0}],gi:0,bubble:null,koT:0,fly:{x:0,y:0,r:0}};
+}
+function say(txt,dur=1.3){S.bubble={txt,t:dur};}
+function pop(x,y,txt,col='#fff',size=26){texts.push({x,y,txt,col,size,t:1});}
+function burst(x,y,col,n=12,sp=260){for(let i=0;i<n;i++){const a=R(0,6.28),s=R(60,sp);parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s-80,t:R(.4,.9),col,sz:R(3,7)*U/1.4,star:Math.random()<.3});}}
+
+// 对手几何（头部圆 + 身体）
+function foeGeo(){const y=H*0.42;return {hx:S.x,hy:y-60*U,hr:62*U,bx:S.x,by:y+50*U,bw:80*U,bh:90*U};}
+function phoneGeo(g){return {x:g.hx+70*U,y:g.hy+40*U,w:30*U,h:50*U};}
+
+// ---------- 输入 ----------
+let down=null;
+cv.addEventListener('pointerdown',e=>{e.preventDefault();down={x:e.clientX,y:e.clientY,t:performance.now()};});
+cv.addEventListener('pointerup',e=>{if(!down)return;const dx=e.clientX-down.x,dy=e.clientY-down.y;const d=down;down=null;
+  if(S.mode==='menu'){menuTap(d.x,d.y);return;}
+  if(S.mode==='result'){S={mode:'menu'};return;}
+  if(S.mode!=='fight')return;
+  if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy))dodge(Math.sign(dx));
+  else if(dy<-50)punch(d.x,d.y,true);
+  else punch(d.x,d.y,false);});
+
+function menuTap(x,y){cards().forEach((c,i)=>{if(x>c.x&&x<c.x+c.w&&y>c.y&&y<c.y+c.h){snd(600,.08,'triangle');start(FOES[i]);}});}
+
+function dodge(dir){if(S.dodgeT>0)return;S.dodgeT=.45;S.dodgeDir=dir;sfx.dodge();if(S.tele>0)S.dodged=true;}
+
+function punch(px,py,upper){
+  const s=S,g=foeGeo(),gl=s.gloves[s.gi];s.gi^=1;gl.p=1;gl.x=px;gl.y=py;gl.upper=upper;s.punches++;
+  if(upper)sfx.upper();else sfx.jab();
+  // 打手机 → 静音
+  if(s.foe.id==='speaker'){const p=phoneGeo(g);if(px>p.x-15*U&&px<p.x+p.w+15*U&&py>p.y-15*U&&py<p.y+p.h+15*U&&s.noise>0){
+    s.noise=0;s.noiseT=R(4,6);burst(px,py,'#8ecae6',20);pop(px,py-30,'静音！','#8ecae6',34);land(14,px,py,true);return;}}
+  const inHead=Math.hypot(px-g.hx,py-g.hy)<g.hr+18*U, inBody=Math.abs(px-g.bx)<g.bw/2+10*U&&Math.abs(py-g.by)<g.bh/2+10*U;
+  if(!inHead&&!inBody){s.combo=0;pop(px,py,'空拳','#aaa',18);return;}
+  if(s.shield>0){s.shield--;sfx.block();burst(px,py,'#e9c46a',10);pop(px,py,s.shield?'大饼挡住了':'饼碎了！','#e9c46a',22);
+    if(!s.shield){s.shieldT=R(4,6);burst(g.hx,g.hy+20*U,'#e9c46a',30,380);}shake=4;return;}
+  let dmg=(upper?14:6)*(inHead?1.3:1)+Math.min(s.combo,10)*.4; if(s.counter>0){dmg*=2;pop(px,py-50,'反击 ×2','#ffd166',28);}
+  land(dmg,px,py,inHead,upper);
+}
+function land(dmg,px,py,head,upper){
+  const s=S;dmg=Math.round(dmg);s.hp-=dmg;s.hits++;s.combo++;s.maxCombo=Math.max(s.maxCombo,s.combo);
+  s.sqv+=upper?-9:7;s.tiltv+=(px<s.x?1:-1)*(upper?3:6);hitstop=upper?.09:.04;shake=upper?14:6;
+  burst(px,py,'#fff',upper?18:9);pop(px+R(-20,20),py-20,'-'+dmg,upper?'#ffd166':'#fff',upper?38:28);
+  if(Math.random()<.3&&!s.bubble)say(pick(s.foe.hitLines),1);
+  if(s.combo>0&&s.combo%10===0)pop(W/2,H*.18,s.combo+' 连击！','#ff6b9d',40);
+  if(s.hp<=0){s.hp=0;s.mode='ko';s.koT=0;slow=.25;sfx.ko();s.fly={x:0,y:0,r:0,vx:(px<s.x?1:-1)*-500,vy:-900};burst(px,py,'#ffd166',40,500);say(s.foe.koLine,3);}
+}
+
+// ---------- 更新 ----------
+let last=performance.now();
+function loop(n){let dt=Math.min(.033,(n-last)/1000);last=n;
+  if(hitstop>0){hitstop-=dt;dt=0;} update(dt*slow); draw(); requestAnimationFrame(loop);}
+function update(dt){
+  for(const p of parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=900*dt;p.t-=dt;}parts=parts.filter(p=>p.t>0);
+  for(const t of texts){t.y-=60*dt;t.t-=dt*1.2;}texts=texts.filter(t=>t.t>0);
+  shake*=.88;flash=Math.max(0,flash-dt*2);
+  const s=S;if(s.mode!=='fight'&&s.mode!=='ko')return;
+  s.t+=dt;
+  // 果冻弹簧
+  s.sqv+=(-s.sq*180-s.sqv*10)*dt; s.sq+=s.sqv*dt*0.06; s.tiltv+=(-s.tilt*160-s.tiltv*9)*dt; s.tilt+=s.tiltv*dt*0.02;
+  for(const g of s.gloves)g.p=Math.max(0,g.p-dt*5);
+  if(s.bubble){s.bubble.t-=dt;if(s.bubble.t<=0)s.bubble=null;}
+  if(s.dodgeT>0)s.dodgeT-=dt; if(s.counter>0)s.counter-=dt;
+  if(s.mode==='ko'){s.koT+=dt/slow*0.4+dt;s.fly.x+=s.fly.vx*dt;s.fly.y+=s.fly.vy*dt;s.fly.vy+=1400*dt;s.fly.r+=dt*8;
+    slow=Math.min(1,slow+dt*0.8);
+    if(s.koT>2.6){s.mode='result';const k=s.foe.id;const sc={time:+s.t.toFixed(1)};if(!best[k]||sc.time<best[k].time){best[k]=sc;s.newBest=true;try{localStorage.setItem('punchBest',JSON.stringify(best))}catch(e){}}}
+    return;}
+  const f=s.foe;
+  // 专属机制
+  if(f.id==='boss'&&s.shield===0){s.shieldT-=dt;if(s.shieldT<=0&&s.tele<=0){s.shield=3;say('这个需求很简单！');}}
+  if(f.id==='driver'){s.lane-=dt;if(s.lane<=0){s.lane=R(.7,1.6);s.tx=R(W*.25,W*.75);if(Math.random()<.4)sfx.horn();}
+    s.x+=(s.tx-s.x)*Math.min(1,dt*5);}
+  if(f.id==='speaker'){if(s.noise>0){s.noise-=dt;shake=Math.max(shake,3);if(Math.random()<dt*6)sfx.noise();if(Math.random()<dt*2)pop(R(40,W-40),R(H*.15,H*.6),pick(['哈哈哈','♪♫','家人们','666','啊对对对']),'#8ecae6',20);}
+    else{s.noiseT-=dt;if(s.noiseT<=0){s.noise=4;say('外放 MAX！');}}}
+  // 攻击
+  if(s.tele>0){s.tele-=dt;if(s.tele<=0){
+      if(s.dodged){pop(W/2,H*.7,'闪避成功！反击机会','#06d6a0',28);s.counter=1.5;}
+      else{const d=f.id==='boss'?12:10;s.php-=d;flash=1;shake=16;sfx.hurt();s.combo=0;pop(W/2,H*.72,'-'+d,'#ff4d6d',36);
+        if(f.id==='driver')sfx.horn();}
+      s.dodged=false;s.atkT=R(...f.atkGap);
+      if(s.php<=0){s.php=0;s.mode='result';s.lost=true;}}}
+  else{s.atkT-=dt;if(s.atkT<=0){s.tele=.8;say(f.atkLine,.9);}}
+}
+
+// ---------- 绘制 ----------
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);}
+function eye(x,y,r,state){ctx.fillStyle='#fff';ctx.beginPath();ctx.ellipse(x,y,r,r*1.15,0,0,7);ctx.fill();
+  if(state==='x'){ctx.strokeStyle='#222';ctx.lineWidth=3*U;ctx.beginPath();ctx.moveTo(x-r*.6,y-r*.6);ctx.lineTo(x+r*.6,y+r*.6);ctx.moveTo(x+r*.6,y-r*.6);ctx.lineTo(x-r*.6,y+r*.6);ctx.stroke();return;}
+  ctx.fillStyle='#222';ctx.beginPath();ctx.arc(x+(state==='hurt'?R(-2,2):0),y+r*.15,r*.5,0,7);ctx.fill();}
+
+function drawFoe(){
+  const s=S,f=s.foe,g=foeGeo(),hurt=s.sqv>2||s.sqv<-2,ko=s.mode==='ko';
+  ctx.save();
+  let ox=0,oy=0;if(ko){ox=s.fly.x;oy=s.fly.y;}
+  if(s.foe.id==='speaker'&&s.noise>0){ox+=R(-3,3)*U;}
+  const lean=s.tele>0?-0.12:0;
+  ctx.translate(g.bx+ox,g.by+g.bh/2+oy);ctx.rotate(s.tilt*.04+lean+(ko?s.fly.r:0));ctx.scale(1+s.sq*.25,1-s.sq*.25);ctx.translate(-g.bx,-(g.by+g.bh/2));
+  // 影子
+  if(!ko){ctx.fillStyle='rgba(0,0,0,.25)';ctx.beginPath();ctx.ellipse(g.bx,g.by+g.bh/2+6*U,90*U,14*U,0,0,7);ctx.fill();}
+  if(f.id==='driver'){ // 车
+    ctx.fillStyle='#e63946';rr(g.bx-120*U,g.by-10*U,240*U,80*U,22*U);ctx.fill();
+    ctx.fillStyle='#a8dadc';rr(g.bx-80*U,g.by-60*U,160*U,60*U,18*U);ctx.globalAlpha=.35;ctx.fill();ctx.globalAlpha=1;
+    ctx.fillStyle='#222';[-80,80].forEach(dx=>{ctx.beginPath();ctx.arc(g.bx+dx*U,g.by+72*U,24*U,0,7);ctx.fill();});
+    ctx.fillStyle='#ffd166';ctx.beginPath();ctx.arc(g.bx-110*U,g.by+20*U,9*U,0,7);ctx.arc(g.bx+110*U,g.by+20*U,9*U,0,7);ctx.fill();
+    if(ko){ctx.fillStyle='#fff3b0';for(let i=0;i<7;i++){ctx.save();ctx.translate(g.bx+(i*37-110)*U,g.by+(i%2*30)*U);ctx.rotate(i*.4-1);ctx.fillRect(-16*U,-10*U,32*U,20*U);ctx.fillStyle='#e63946';ctx.font=`bold ${10*U}px ${FONT}`;ctx.fillText('违章',-10*U,4*U);ctx.fillStyle='#fff3b0';ctx.restore();}}
+  } else { // 身体
+    ctx.fillStyle=f.id==='boss'?'#2b2d42':'#5e548e';rr(g.bx-g.bw/2,g.by-g.bh/2,g.bw,g.bh,26*U);ctx.fill();
+    if(f.id==='boss'){ctx.fillStyle='#fff';ctx.beginPath();ctx.moveTo(g.bx-14*U,g.by-g.bh/2);ctx.lineTo(g.bx+14*U,g.by-g.bh/2);ctx.lineTo(g.bx,g.by-g.bh/2+26*U);ctx.fill();
+      ctx.fillStyle='#e63946';ctx.beginPath();ctx.moveTo(g.bx,g.by-g.bh/2+8*U);ctx.lineTo(g.bx+9*U,g.by+10*U);ctx.lineTo(g.bx,g.by+20*U);ctx.lineTo(g.bx-9*U,g.by+10*U);ctx.fill();}
+    if(f.id==='speaker'){ctx.fillStyle='#4a4e69';ctx.beginPath();ctx.arc(g.hx,g.hy+10*U,g.hr+12*U,Math.PI*.9,Math.PI*2.1);ctx.fill();}
+  }
+  // 头
+  ctx.fillStyle=f.id==='speaker'?'#ffcdb2':'#f6bd60';ctx.beginPath();ctx.arc(g.hx,g.hy,g.hr,0,7);ctx.fill();
+  // 肿包
+  const bumps=Math.floor((1-s.hp/f.hp)*5);ctx.fillStyle='#ff8fa3';for(let i=0;i<bumps;i++){ctx.beginPath();ctx.arc(g.hx+[-30,34,-8,22,-40][i]*U,g.hy+[-40,-30,-58,20,10][i]*U,(9+i)*U,0,7);ctx.fill();}
+  const es=ko?'x':hurt?'hurt':'n';
+  if(f.id==='boss'){ // 地中海 + 眼镜
+    ctx.fillStyle='#333';ctx.beginPath();ctx.ellipse(g.hx-g.hr*.85,g.hy-5*U,12*U,26*U,0,0,7);ctx.ellipse(g.hx+g.hr*.85,g.hy-5*U,12*U,26*U,0,0,7);ctx.fill();
+    ctx.strokeStyle='#333';ctx.lineWidth=2.5*U;ctx.beginPath();ctx.moveTo(g.hx-30*U,g.hy-g.hr+6*U);ctx.quadraticCurveTo(g.hx,g.hy-g.hr-10*U,g.hx+30*U,g.hy-g.hr+8*U);ctx.stroke();
+    eye(g.hx-22*U,g.hy-4*U,11*U,es);eye(g.hx+22*U,g.hy-4*U,11*U,es);
+    ctx.strokeStyle='#222';ctx.lineWidth=3*U;ctx.strokeRect(g.hx-38*U,g.hy-18*U,30*U,26*U);ctx.strokeRect(g.hx+8*U,g.hy-18*U,30*U,26*U);
+  } else if(f.id==='driver'){ // 墨镜 + 帽子
+    ctx.fillStyle='#264653';ctx.beginPath();ctx.arc(g.hx,g.hy-20*U,g.hr*.95,Math.PI,0);ctx.fill();ctx.fillRect(g.hx-g.hr,g.hy-24*U,g.hr*2.4,10*U);
+    if(ko||hurt){eye(g.hx-22*U,g.hy+4*U,11*U,es);eye(g.hx+22*U,g.hy+4*U,11*U,es);}
+    else{ctx.fillStyle='#111';rr(g.hx-44*U,g.hy-6*U,38*U,20*U,8*U);ctx.fill();rr(g.hx+6*U,g.hy-6*U,38*U,20*U,8*U);ctx.fill();ctx.fillRect(g.hx-8*U,g.hy-2*U,16*U,4*U);}
+  } else { // 外放：耳机挂脖子，咧嘴笑
+    ctx.fillStyle='#22223b';ctx.beginPath();ctx.arc(g.hx,g.hy-24*U,g.hr*.9,Math.PI*1.05,Math.PI*1.95);ctx.fill();
+    eye(g.hx-22*U,g.hy-2*U,11*U,es);eye(g.hx+22*U,g.hy-2*U,11*U,es);
+  }
+  // 嘴
+  ctx.fillStyle='#7a2e2e';ctx.beginPath();
+  if(ko||hurt){ctx.ellipse(g.hx,g.hy+30*U,12*U,15*U,0,0,7);}
+  else if(f.id==='speaker'||s.bubble){ctx.arc(g.hx,g.hy+24*U,18*U,0,Math.PI);}
+  else{ctx.ellipse(g.hx,g.hy+30*U,16*U,4*U,0,0,7);}
+  ctx.fill();
+  if(ko){ctx.fillStyle='#ffd166';for(let i=0;i<3;i++){const a=s.t*4+i*2.1;star(g.hx+Math.cos(a)*55*U,g.hy-g.hr-10*U+Math.sin(a)*12*U,9*U);}}
+  // 手机
+  if(f.id==='speaker'){const p=phoneGeo(g);ctx.fillStyle='#111';rr(p.x,p.y,p.w,p.h,6*U);ctx.fill();ctx.fillStyle=s.noise>0?'#8ecae6':'#333';rr(p.x+3*U,p.y+5*U,p.w-6*U,p.h-10*U,3*U);ctx.fill();
+    if(s.noise>0){ctx.strokeStyle='#8ecae6';ctx.lineWidth=3*U;for(let i=1;i<4;i++){const r=((s.t*80+i*25)%80)*U;ctx.globalAlpha=1-r/(80*U);ctx.beginPath();ctx.arc(p.x+p.w/2,p.y+p.h/2,r,-1,1);ctx.stroke();}ctx.globalAlpha=1;}}
+  // 大饼盾
+  if(s.shield>0){ctx.fillStyle='#e9c46a';ctx.strokeStyle='#c98f2c';ctx.lineWidth=5*U;ctx.beginPath();ctx.arc(g.hx,g.hy+30*U,82*U,0,7);ctx.fill();ctx.stroke();
+    ctx.fillStyle='#c98f2c';for(let i=0;i<9;i++){ctx.beginPath();ctx.arc(g.hx+Math.cos(i*1.7)*50*U,g.hy+30*U+Math.sin(i*2.3)*45*U,4*U,0,7);ctx.fill();}
+    ctx.fillStyle='#6b3e0a';ctx.font=`bold ${20*U}px ${FONT}`;ctx.textAlign='center';ctx.fillText(['','年终奖','期权','上市'][s.shield],g.hx,g.hy+38*U);
+    if(s.shield<3){ctx.strokeStyle='#6b3e0a';ctx.lineWidth=3*U;ctx.beginPath();ctx.moveTo(g.hx-60*U,g.hy);ctx.lineTo(g.hx-10*U,g.hy+40*U);ctx.lineTo(g.hx+30*U,g.hy+10*U);if(s.shield<2)ctx.lineTo(g.hx+60*U,g.hy+70*U);ctx.stroke();}}
+  ctx.restore();
+  // 预警
+  if(s.tele>0&&s.mode==='fight'){ctx.fillStyle=`rgba(255,77,109,${.5+.5*Math.sin(s.t*30)})`;ctx.font=`900 ${60*U}px ${FONT}`;ctx.textAlign='center';ctx.fillText('!',g.hx,g.hy-g.hr-30*U);
+    ctx.fillStyle='#fff';ctx.font=`bold ${16*U}px ${FONT}`;ctx.fillText('← 左右滑动闪避 →',W/2,H*.62);}
+  // 对话泡泡
+  if(s.bubble){const txt=s.bubble.txt;ctx.font=`bold ${17*U}px ${FONT}`;const w=ctx.measureText(txt).width+24*U,bx=Math.min(W-w-10,Math.max(10,g.hx+ox+40*U)),by=g.hy+oy-g.hr-50*U;
+    ctx.fillStyle='#fff';rr(bx,by,w,34*U,14*U);ctx.fill();ctx.fillStyle='#222';ctx.textAlign='left';ctx.fillText(txt,bx+12*U,by+23*U);}
+}
+function star(x,y,r){ctx.beginPath();for(let i=0;i<10;i++){const a=i*Math.PI/5-Math.PI/2,q=i%2?r*.45:r;ctx.lineTo(x+Math.cos(a)*q,y+Math.sin(a)*q);}ctx.fill();}
+
+function drawGloves(){const s=S;s.gloves.forEach((g,i)=>{
+  const rx=i?W*.78:W*.22,ry=H*.9;let dx=s.dodgeT>0?-s.dodgeDir*60*U*Math.sin(s.dodgeT/.45*Math.PI):0;
+  const e=Math.sin(g.p*Math.PI);const x=rx+(g.x-rx)*e+dx,y=ry+(g.y-ry)*e+Math.sin(s.t*3+i)*4;const sc=(1.2-e*.5)*U;
+  ctx.save();ctx.translate(x,y);ctx.scale(sc*(i?-1:1),sc);ctx.fillStyle='#e63946';
+  ctx.beginPath();ctx.ellipse(0,0,46,52,0,0,7);ctx.fill();ctx.beginPath();ctx.ellipse(32,10,18,24,.5,0,7);ctx.fill();
+  ctx.fillStyle='#fff';rr(-34,40,68,26,8);ctx.fill();ctx.fillStyle='rgba(255,255,255,.35)';ctx.beginPath();ctx.ellipse(-14,-20,14,20,-.4,0,7);ctx.fill();ctx.restore();});}
+
+function bar(x,y,w,h,v,col,label,right){ctx.fillStyle='rgba(0,0,0,.4)';rr(x,y,w,h,h/2);ctx.fill();ctx.fillStyle=col;rr(right?x+w*(1-v):x,y,Math.max(h,w*v),h,h/2);ctx.fill();
+  ctx.fillStyle='#fff';ctx.font=`bold ${13*U}px ${FONT}`;ctx.textAlign=right?'right':'left';ctx.fillText(label,right?x+w:x,y-6);}
+
+function bg(menu){const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#2a1f45');g.addColorStop(.6,'#3b2c5e');g.addColorStop(.6,'#5a3e2b');g.addColorStop(1,'#3a2618');ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  if(!menu){ctx.strokeStyle='rgba(255,255,255,.5)';ctx.lineWidth=3;[.5,.54,.58].forEach(k=>{ctx.beginPath();ctx.moveTo(0,H*k);ctx.lineTo(W,H*k);ctx.stroke();});}
+  ctx.fillStyle='rgba(255,255,255,.05)';for(let i=0;i<5;i++){ctx.beginPath();ctx.moveTo(W*(i/4),0);ctx.lineTo(W*(i/4)-80,H*.6);ctx.lineTo(W*(i/4)+80,H*.6);ctx.fill();}}
+
+function cards(){const n=FOES.length,gap=12,w=Math.min(W-32,380),h=Math.min(112,(H*.62-gap*n)/n),x=(W-w)/2,y0=H*.3;return FOES.map((f,i)=>({x,y:y0+i*(h+gap),w,h}));}
+function drawMenu(){bg(true);ctx.textAlign='center';ctx.fillStyle='#ffd166';ctx.font=`900 ${Math.min(52,W/8)}px ${FONT}`;ctx.fillText('解气拳王',W/2,H*.13);
+  ctx.fillStyle='#fff';ctx.font=`${15}px ${FONT}`;ctx.fillText('选一个讨厌鬼，打到他闭嘴',W/2,H*.13+30);
+  ctx.fillStyle='rgba(255,255,255,.6)';ctx.font=`${13}px ${FONT}`;ctx.fillText('点对手=出拳 · 上滑=上勾拳 · 左右滑=闪避',W/2,H*.13+54);
+  cards().forEach((c,i)=>{const f=FOES[i];ctx.fillStyle='rgba(255,255,255,.08)';rr(c.x,c.y,c.w,c.h,16);ctx.fill();ctx.fillStyle=f.col;rr(c.x,c.y,8,c.h,4);ctx.fill();
+    ctx.textAlign='left';ctx.fillStyle='#fff';ctx.font=`bold 20px ${FONT}`;ctx.fillText(f.name,c.x+22,c.y+c.h*.36);
+    ctx.fillStyle=f.col;ctx.font=`14px ${FONT}`;ctx.fillText(f.tag,c.x+22,c.y+c.h*.58);
+    ctx.fillStyle='rgba(255,255,255,.6)';ctx.font=`12px ${FONT}`;ctx.fillText(f.skill,c.x+22,c.y+c.h*.8);
+    if(best[f.id]){ctx.textAlign='right';ctx.fillStyle='#ffd166';ctx.font=`bold 13px ${FONT}`;ctx.fillText('最快 '+best[f.id].time+'s',c.x+c.w-14,c.y+c.h*.36);}});}
+
+function draw(){
+  ctx.save();ctx.translate(R(-1,1)*shake,R(-1,1)*shake);
+  if(S.mode==='menu'){drawMenu();ctx.restore();drawFx();return;}
+  bg();drawFoe();drawGloves();ctx.restore();drawFx();
+  const s=S,m=16;bar(m,40,W/2-m-8,14,s.php/100,'#06d6a0','你',false);bar(W/2+8,40,W/2-m-8,14,s.hp/s.foe.hp,'#ff4d6d',s.foe.name,true);
+  ctx.textAlign='center';ctx.fillStyle='#fff';ctx.font=`bold 15px ${FONT}`;ctx.fillText(s.t.toFixed(1)+'s',W/2,30);
+  if(s.combo>2){ctx.fillStyle='#ff6b9d';ctx.font=`900 ${22}px ${FONT}`;ctx.fillText(s.combo+' 连击',W/2,80);}
+  if(s.counter>0){ctx.fillStyle='#06d6a0';ctx.font=`bold 16px ${FONT}`;ctx.fillText('反击伤害 ×2',W/2,104);}
+  if(flash>0){ctx.fillStyle=`rgba(255,40,70,${flash*.35})`;ctx.fillRect(0,0,W,H);}
+  if(s.mode==='ko'){ctx.save();ctx.translate(W/2,H*.3);const k=Math.min(1,s.koT*2);ctx.scale(k*1.2,k*1.2);ctx.rotate(-.1);ctx.fillStyle='#ffd166';ctx.strokeStyle='#e63946';ctx.lineWidth=8;
+    ctx.font=`900 ${90*U}px ${FONT}`;ctx.textAlign='center';ctx.strokeText('K.O.',0,0);ctx.fillText('K.O.',0,0);ctx.restore();}
+  if(s.mode==='result'){ctx.fillStyle='rgba(20,14,35,.88)';ctx.fillRect(0,0,W,H);ctx.textAlign='center';
+    if(s.lost){ctx.fillStyle='#ff4d6d';ctx.font=`900 44px ${FONT}`;ctx.fillText('你被气晕了',W/2,H*.3);ctx.fillStyle='#fff';ctx.font=`16px ${FONT}`;ctx.fillText(`${s.foe.name}还剩 ${Math.ceil(s.hp/s.foe.hp*100)}% 血`,W/2,H*.3+36);}
+    else{ctx.fillStyle='#ffd166';ctx.font=`900 40px ${FONT}`;ctx.fillText('解气报告',W/2,H*.24);ctx.fillStyle='#fff';ctx.font=`18px ${FONT}`;
+      [`KO 了「${s.foe.name}」`,`用时 ${s.t.toFixed(1)} 秒${s.newBest?'  新纪录！':''}`,`出拳 ${s.punches} 次，命中 ${s.hits} 次`,`最高连击 ${s.maxCombo}`,`TA 最后说：${s.foe.koLine}`].forEach((l,i)=>ctx.fillText(l,W/2,H*.24+50+i*32));}
+    ctx.fillStyle='rgba(255,255,255,.7)';ctx.font=`15px ${FONT}`;ctx.fillText('点击返回选择对手',W/2,H*.78);}
+}
+function drawFx(){for(const p of parts){ctx.globalAlpha=Math.min(1,p.t*2);ctx.fillStyle=p.col;if(p.star)star(p.x,p.y,p.sz*1.6);else ctx.fillRect(p.x,p.y,p.sz,p.sz);}
+  for(const t of texts){ctx.globalAlpha=Math.min(1,t.t*2);ctx.fillStyle=t.col;ctx.strokeStyle='rgba(0,0,0,.6)';ctx.lineWidth=4;ctx.font=`900 ${t.size}px ${FONT}`;ctx.textAlign='center';ctx.strokeText(t.txt,t.x,t.y);ctx.fillText(t.txt,t.x,t.y);}ctx.globalAlpha=1;}
+requestAnimationFrame(loop);
+</script>
+</body></html>
