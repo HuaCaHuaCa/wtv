@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Orbit Hop · 星球跳跃</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0820;overflow:hidden;touch-action:none;user-select:none}
+  canvas{display:block;width:100vw;height:100vh}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// Orbit Hop：一键操作。小球绕星球公转，点击屏幕沿切线弹射，落到下一颗星球。
+// 收集星星加分，飞出屏幕或撞上黑洞即失败。
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let W, H, DPR;
+function resize(){ DPR = devicePixelRatio||1; W = innerWidth; H = innerHeight;
+  cv.width = W*DPR; cv.height = H*DPR; ctx.setTransform(DPR,0,0,DPR,0,0); }
+addEventListener('resize', resize); resize();
+
+const rand = (a,b)=>a+Math.random()*(b-a);
+const COLORS = ['#ff6b9d','#ffd166','#06d6a0','#4cc9f0','#b388ff','#ff9f43'];
+let state, best = +(localStorage.getItem('orbitBest')||0);
+const bg = Array.from({length:120},()=>({x:Math.random(),y:Math.random(),r:Math.random()*1.5+.3}));
+
+// 简单音效
+let ac; function beep(f,d=.08,t='sine'){ try{ ac = ac||new AudioContext();
+  const o=ac.createOscillator(), g=ac.createGain(); o.type=t; o.frequency.value=f;
+  g.gain.setValueAtTime(.15,ac.currentTime); g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);
+  o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime+d);}catch(e){} }
+
+function makePlanet(y, prevX){
+  const r = rand(22,40);
+  let x = rand(r+30, W-r-30);
+  if (prevX!==undefined && Math.abs(x-prevX)<60) x = (x+W/2)%(W-80)+40;
+  const p = {x,y,r,spin:rand(1.0,1.8)*(Math.random()<.5?-1:1),col:COLORS[Math.random()*COLORS.length|0],star:Math.random()<.7,hole:null};
+  if (Math.random()<Math.min(.5, state.score*.03)) p.hole = {x:rand(40,W-40), y:y+rand(60,110), r:14};
+  return p;
+}
+function reset(){
+  state = {score:0, mode:'menu', cam:0, planets:[], parts:[], shake:0};
+  let y = H*0.75;
+  state.planets.push({x:W/2,y,r:36,spin:2,col:COLORS[3],star:false,hole:null});
+  for(let i=0;i<8;i++){ y -= rand(150,200); state.planets.push(makePlanet(y, state.planets.at(-1).x)); }
+  state.ball = {on:state.planets[0], ang:-Math.PI/2, x:0,y:0,vx:0,vy:0, r:9};
+}
+reset();
+
+function tap(){
+  if (state.mode==='menu'||state.mode==='over'){ if(state.mode==='over') reset(); state.mode='play'; beep(520); return; }
+  const b = state.ball; if(!b.on) return;
+  const p = b.on, sp = 520;
+  // 沿切线方向弹射
+  const t = b.ang + (p.spin>0?Math.PI/2:-Math.PI/2);
+  b.vx = Math.cos(t)*sp; b.vy = Math.sin(t)*sp; b.on = null; beep(330,.06,'triangle');
+}
+addEventListener('pointerdown', e=>{e.preventDefault(); tap();});
+addEventListener('keydown', e=>{ if(e.code==='Space'||e.code==='Enter') tap(); });
+
+function burst(x,y,col,n=14){ for(let i=0;i<n;i++){const a=rand(0,6.28),s=rand(60,220);
+  state.parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:.6,col});} }
+
+function die(){ state.mode='over'; state.shake=12; burst(state.ball.x,state.ball.y,'#fff',30); beep(120,.4,'sawtooth');
+  if(state.score>best){best=state.score; localStorage.setItem('orbitBest',best);} }
+
+let last = performance.now();
+function loop(now){
+  const dt = Math.min(.033,(now-last)/1000); last = now;
+  update(dt); draw(); requestAnimationFrame(loop);
+}
+function update(dt){
+  const s = state, b = s.ball;
+  for(const q of s.parts){ q.x+=q.vx*dt; q.y+=q.vy*dt; q.life-=dt; } s.parts = s.parts.filter(q=>q.life>0);
+  s.shake *= .9;
+  if (s.mode!=='play'){ if(b.on){ b.ang += b.on.spin*dt*.5; place(b);} return; }
+  if (b.on){ b.ang += b.on.spin*dt; place(b); }
+  else {
+    pull(b,dt,s.planets); b.x += b.vx*dt; b.y += b.vy*dt;
+    for(const p of s.planets){
+      if(p===b.lastOn) continue;
+      const d = Math.hypot(b.x-p.x,b.y-p.y);
+      if (d < p.r + b.r + 14){
+        b.on = p; b.ang = Math.atan2(b.y-p.y,b.x-p.x);
+        if (p.y < b.lastOn.y - 1 && !p.visited){ p.visited=true; s.score++; beep(660); }
+        if (p.star){ p.star=false; s.score+=2; burst(p.x,p.y-p.r-20,'#ffd166'); beep(880,.12); }
+        burst(b.x,b.y,p.col,10); break;
+      }
+      if (p.hole && Math.hypot(b.x-p.hole.x,b.y-p.hole.y) < p.hole.r+b.r) return die();
+    }
+    const sy = b.y - s.cam;
+    if (b.x<b.r){b.x=b.r;b.vx=Math.abs(b.vx);} if(b.x>W-b.r){b.x=W-b.r;b.vx=-Math.abs(b.vx);} // 碰墙反弹
+    if (sy>H+40||sy<-200) return die();
+  }
+  if (b.on) b.lastOn = b.on;
+  // 镜头跟随
+  const target = b.y - H*0.65; if (target < s.cam) s.cam += (target-s.cam)*Math.min(1,dt*4);
+  // 生成新星球、移除旧星球
+  while (s.planets.at(-1).y > s.cam - 200) s.planets.push(makePlanet(s.planets.at(-1).y - rand(150,210), s.planets.at(-1).x));
+  s.planets = s.planets.filter(p=>p.y - s.cam < H+150 || p===b.on);
+}
+// 星球引力：飞近时会被轻轻吸过去
+function pull(b,dt,ps){ for(const p of ps){ if(p===b.lastOn) continue; const dx=p.x-b.x, dy=p.y-b.y, d=Math.hypot(dx,dy);
+  if(d<p.r*4.5){ const f=9000/Math.max(d,30); b.vx+=dx/d*f*dt; b.vy+=dy/d*f*dt; } } }
+function aimDots(b){ const p=b.on, t=b.ang+(p.spin>0?Math.PI/2:-Math.PI/2);
+  const q={x:b.x,y:b.y,vx:Math.cos(t)*520,vy:Math.sin(t)*520,lastOn:p}; const pts=[]; const ps=state.planets;
+  for(let i=0;i<45;i++){ pull(q,1/60,ps); q.x+=q.vx/60; q.y+=q.vy/60;
+    if(q.x<b.r){q.x=b.r;q.vx=Math.abs(q.vx);} if(q.x>W-b.r){q.x=W-b.r;q.vx=-Math.abs(q.vx);}
+    if(i%3===0) pts.push([q.x,q.y]);
+    let hit=null; for(const o of ps){ if(o!==p && Math.hypot(q.x-o.x,q.y-o.y)<o.r+b.r+14) hit=o; }
+    if(hit) return {pts,hit}; }
+  return {pts,hit:null}; }
+function place(b){ const p=b.on; b.x=p.x+Math.cos(b.ang)*(p.r+b.r); b.y=p.y+Math.sin(b.ang)*(p.r+b.r); }
+
+function draw(){
+  const s = state;
+  ctx.fillStyle='#0b0820'; ctx.fillRect(0,0,W,H);
+  for(const t of bg){ ctx.fillStyle='rgba(255,255,255,.6)'; ctx.beginPath();
+    ctx.arc(t.x*W, ((t.y*H - s.cam*.2)%H+H)%H, t.r,0,7); ctx.fill(); }
+  ctx.save(); ctx.translate(rand(-1,1)*s.shake, -s.cam + rand(-1,1)*s.shake);
+  for(const p of s.planets){
+    if(p.hole){ const g=ctx.createRadialGradient(p.hole.x,p.hole.y,2,p.hole.x,p.hole.y,p.hole.r*2);
+      g.addColorStop(0,'#000'); g.addColorStop(.5,'#3a0ca3'); g.addColorStop(1,'transparent');
+      ctx.fillStyle=g; ctx.beginPath(); ctx.arc(p.hole.x,p.hole.y,p.hole.r*2,0,7); ctx.fill(); }
+    ctx.shadowColor=p.col; ctx.shadowBlur=20; ctx.fillStyle=p.col;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,7); ctx.fill(); ctx.shadowBlur=0;
+    ctx.fillStyle='rgba(0,0,0,.18)'; ctx.beginPath(); ctx.arc(p.x+p.r*.3,p.y+p.r*.2,p.r*.35,0,7); ctx.fill();
+    if(p.star) drawStar(p.x, p.y-p.r-20, 9);
+  }
+  const b = s.ball;
+  if(s.mode!=='over'){ ctx.fillStyle='#fff'; ctx.shadowColor='#fff'; ctx.shadowBlur=15;
+    ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,7); ctx.fill(); ctx.shadowBlur=0; }
+  if(s.mode==='play' && b.on){ const a=aimDots(b);
+    a.pts.forEach((pt,i)=>{ ctx.globalAlpha=1-i/a.pts.length*.8; ctx.fillStyle=a.hit?'#06d6a0':'#ff6b9d'; ctx.beginPath(); ctx.arc(pt[0],pt[1],3,0,7); ctx.fill(); });
+    if(a.hit){ ctx.globalAlpha=.8; ctx.strokeStyle='#06d6a0'; ctx.lineWidth=3; ctx.setLineDash([6,6]); ctx.beginPath(); ctx.arc(a.hit.x,a.hit.y,a.hit.r+8,0,7); ctx.stroke(); ctx.setLineDash([]); }
+    ctx.globalAlpha=1; }
+  for(const q of s.parts){ ctx.globalAlpha=Math.max(0,q.life/.6); ctx.fillStyle=q.col; ctx.fillRect(q.x-2,q.y-2,4,4); }
+  ctx.globalAlpha=1; ctx.restore();
+
+  ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.font='bold 42px system-ui';
+  if(s.mode==='play') ctx.fillText(s.score, W/2, 70);
+  ctx.font='16px system-ui'; ctx.fillStyle='rgba(255,255,255,.7)'; ctx.fillText('最佳 '+best, W/2, s.mode==='play'?96:40);
+  if(s.mode==='menu'){ ctx.fillStyle='#fff'; ctx.font='bold 48px system-ui'; ctx.fillText('ORBIT HOP',W/2,H*.32);
+    ctx.font='18px system-ui'; ctx.fillText('绿色虚线对准星球时点击',W/2,H*.32+40); ctx.fillText('收集 ★，避开黑洞',W/2,H*.32+66); }
+  if(s.mode==='over'){ ctx.fillStyle='#fff'; ctx.font='bold 44px system-ui'; ctx.fillText('得分 '+s.score,W/2,H*.38);
+    ctx.font='18px system-ui'; ctx.fillText('点击重新开始',W/2,H*.38+40); }
+}
+function drawStar(x,y,r){ ctx.fillStyle='#ffd166'; ctx.beginPath();
+  for(let i=0;i<10;i++){ const a=i*Math.PI/5-Math.PI/2, rr=i%2?r*.45:r; ctx.lineTo(x+Math.cos(a)*rr,y+Math.sin(a)*rr);} ctx.fill(); }
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
