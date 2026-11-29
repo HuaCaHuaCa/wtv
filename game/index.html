@@ -35,7 +35,7 @@ function makePlanet(y, prevX){
   const r = rand(22,40);
   let x = rand(r+30, W-r-30);
   if (prevX!==undefined && Math.abs(x-prevX)<60) x = (x+W/2)%(W-80)+40;
-  const p = {x,y,r,spin:rand(1.6,3)*(Math.random()<.5?-1:1),col:COLORS[Math.random()*COLORS.length|0],star:Math.random()<.7,hole:null};
+  const p = {x,y,r,spin:rand(1.0,1.8)*(Math.random()<.5?-1:1),col:COLORS[Math.random()*COLORS.length|0],star:Math.random()<.7,hole:null};
   if (Math.random()<Math.min(.5, state.score*.03)) p.hole = {x:rand(40,W-40), y:y+rand(60,110), r:14};
   return p;
 }
@@ -77,11 +77,11 @@ function update(dt){
   if (s.mode!=='play'){ if(b.on){ b.ang += b.on.spin*dt*.5; place(b);} return; }
   if (b.on){ b.ang += b.on.spin*dt; place(b); }
   else {
-    b.x += b.vx*dt; b.y += b.vy*dt;
+    pull(b,dt,s.planets); b.x += b.vx*dt; b.y += b.vy*dt;
     for(const p of s.planets){
       if(p===b.lastOn) continue;
       const d = Math.hypot(b.x-p.x,b.y-p.y);
-      if (d < p.r + b.r + 4){
+      if (d < p.r + b.r + 14){
         b.on = p; b.ang = Math.atan2(b.y-p.y,b.x-p.x);
         if (p.y < b.lastOn.y - 1 && !p.visited){ p.visited=true; s.score++; beep(660); }
         if (p.star){ p.star=false; s.score+=2; burst(p.x,p.y-p.r-20,'#ffd166'); beep(880,.12); }
@@ -90,7 +90,8 @@ function update(dt){
       if (p.hole && Math.hypot(b.x-p.hole.x,b.y-p.hole.y) < p.hole.r+b.r) return die();
     }
     const sy = b.y - s.cam;
-    if (b.x<-20||b.x>W+20||sy<-40||sy>H+40) return die();
+    if (b.x<b.r){b.x=b.r;b.vx=Math.abs(b.vx);} if(b.x>W-b.r){b.x=W-b.r;b.vx=-Math.abs(b.vx);} // 碰墙反弹
+    if (sy>H+40||sy<-200) return die();
   }
   if (b.on) b.lastOn = b.on;
   // 镜头跟随
@@ -99,6 +100,17 @@ function update(dt){
   while (s.planets.at(-1).y > s.cam - 200) s.planets.push(makePlanet(s.planets.at(-1).y - rand(150,210), s.planets.at(-1).x));
   s.planets = s.planets.filter(p=>p.y - s.cam < H+150 || p===b.on);
 }
+// 星球引力：飞近时会被轻轻吸过去
+function pull(b,dt,ps){ for(const p of ps){ if(p===b.lastOn) continue; const dx=p.x-b.x, dy=p.y-b.y, d=Math.hypot(dx,dy);
+  if(d<p.r*4.5){ const f=9000/Math.max(d,30); b.vx+=dx/d*f*dt; b.vy+=dy/d*f*dt; } } }
+function aimDots(b){ const p=b.on, t=b.ang+(p.spin>0?Math.PI/2:-Math.PI/2);
+  const q={x:b.x,y:b.y,vx:Math.cos(t)*520,vy:Math.sin(t)*520,lastOn:p}; const pts=[]; const ps=state.planets;
+  for(let i=0;i<45;i++){ pull(q,1/60,ps); q.x+=q.vx/60; q.y+=q.vy/60;
+    if(q.x<b.r){q.x=b.r;q.vx=Math.abs(q.vx);} if(q.x>W-b.r){q.x=W-b.r;q.vx=-Math.abs(q.vx);}
+    if(i%3===0) pts.push([q.x,q.y]);
+    let hit=null; for(const o of ps){ if(o!==p && Math.hypot(q.x-o.x,q.y-o.y)<o.r+b.r+14) hit=o; }
+    if(hit) return {pts,hit}; }
+  return {pts,hit:null}; }
 function place(b){ const p=b.on; b.x=p.x+Math.cos(b.ang)*(p.r+b.r); b.y=p.y+Math.sin(b.ang)*(p.r+b.r); }
 
 function draw(){
@@ -119,6 +131,10 @@ function draw(){
   const b = s.ball;
   if(s.mode!=='over'){ ctx.fillStyle='#fff'; ctx.shadowColor='#fff'; ctx.shadowBlur=15;
     ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,7); ctx.fill(); ctx.shadowBlur=0; }
+  if(s.mode==='play' && b.on){ const a=aimDots(b);
+    a.pts.forEach((pt,i)=>{ ctx.globalAlpha=1-i/a.pts.length*.8; ctx.fillStyle=a.hit?'#06d6a0':'#ff6b9d'; ctx.beginPath(); ctx.arc(pt[0],pt[1],3,0,7); ctx.fill(); });
+    if(a.hit){ ctx.globalAlpha=.8; ctx.strokeStyle='#06d6a0'; ctx.lineWidth=3; ctx.setLineDash([6,6]); ctx.beginPath(); ctx.arc(a.hit.x,a.hit.y,a.hit.r+8,0,7); ctx.stroke(); ctx.setLineDash([]); }
+    ctx.globalAlpha=1; }
   for(const q of s.parts){ ctx.globalAlpha=Math.max(0,q.life/.6); ctx.fillStyle=q.col; ctx.fillRect(q.x-2,q.y-2,4,4); }
   ctx.globalAlpha=1; ctx.restore();
 
@@ -126,7 +142,7 @@ function draw(){
   if(s.mode==='play') ctx.fillText(s.score, W/2, 70);
   ctx.font='16px system-ui'; ctx.fillStyle='rgba(255,255,255,.7)'; ctx.fillText('最佳 '+best, W/2, s.mode==='play'?96:40);
   if(s.mode==='menu'){ ctx.fillStyle='#fff'; ctx.font='bold 48px system-ui'; ctx.fillText('ORBIT HOP',W/2,H*.32);
-    ctx.font='18px system-ui'; ctx.fillText('点击屏幕从星球弹射',W/2,H*.32+40); ctx.fillText('收集 ★，避开黑洞',W/2,H*.32+66); }
+    ctx.font='18px system-ui'; ctx.fillText('绿色虚线对准星球时点击',W/2,H*.32+40); ctx.fillText('收集 ★，避开黑洞',W/2,H*.32+66); }
   if(s.mode==='over'){ ctx.fillStyle='#fff'; ctx.font='bold 44px system-ui'; ctx.fillText('得分 '+s.score,W/2,H*.38);
     ctx.font='18px system-ui'; ctx.fillText('点击重新开始',W/2,H*.38+40); }
 }
