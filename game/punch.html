@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <title>解气拳王</title>
+<title>解气拳王</title>
 <style>
   html,body{margin:0;height:100%;background:#1d1630;color-scheme:dark;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
   canvas{display:block;width:100%;height:100%}
@@ -42,7 +43,7 @@ let S={mode:'menu'},parts=[],texts=[],shake=0,hitstop=0,slow=1,flash=0;
 
 function start(f){
   S={mode:'fight',foe:f,hp:f.hp,php:100,t:0,x:W/2,tx:W/2,sq:0,sqv:0,tilt:0,tiltv:0,
-     atkT:R(...f.atkGap),tele:0,dodged:false,dodgeDir:0,dodgeT:0,
+     atkT:4,tele:0,dodged:false,dodgeDir:0,dodgeT:0,
      shield:0,shieldT:4,noise:0,noiseT:3.5,lane:0,
      punches:0,hits:0,combo:0,maxCombo:0,gloves:[{p:0,x:0,y:0},{p:0,x:0,y:0}],gi:0,bubble:null,koT:0,fly:{x:0,y:0,r:0}};
 }
@@ -76,11 +77,12 @@ function punch(px,py,upper){
   if(s.foe.id==='speaker'){const p=phoneGeo(g);if(px>p.x-15*U&&px<p.x+p.w+15*U&&py>p.y-15*U&&py<p.y+p.h+15*U&&s.noise>0){
     s.noise=0;s.noiseT=R(4,6);burst(px,py,'#8ecae6',20);pop(px,py-30,'静音！','#8ecae6',34);land(14,px,py,true);return;}}
   const inHead=Math.hypot(px-g.hx,py-g.hy)<g.hr+18*U, inBody=Math.abs(px-g.bx)<g.bw/2+10*U&&Math.abs(py-g.by)<g.bh/2+10*U;
-  if(!inHead&&!inBody){s.combo=0;pop(px,py,'空拳','#aaa',18);return;}
+  if(!inHead&&!inBody){px=g.hx+R(-25,25)*U;py=g.hy+R(-20,30)*U;gl.x=px;gl.y=py;} // 点哪都算：自动瞄准对手的脸
+  const hd=true;
   if(s.shield>0){s.shield--;sfx.block();burst(px,py,'#e9c46a',10);pop(px,py,s.shield?'大饼挡住了':'饼碎了！','#e9c46a',22);
     if(!s.shield){s.shieldT=R(4,6);burst(g.hx,g.hy+20*U,'#e9c46a',30,380);}shake=4;return;}
-  let dmg=(upper?14:6)*(inHead?1.3:1)+Math.min(s.combo,10)*.4; if(s.counter>0){dmg*=2;pop(px,py-50,'反击 ×2','#ffd166',28);}
-  land(dmg,px,py,inHead,upper);
+  let dmg=(upper?14:6)*(inHead||hd?1.3:1)+Math.min(s.combo,10)*.4; if(s.counter>0){dmg*=2;pop(px,py-50,'反击 ×2','#ffd166',28);}
+  land(dmg,px,py,true,upper);
 }
 function land(dmg,px,py,head,upper){
   const s=S;dmg=Math.round(dmg);s.hp-=dmg;s.hits++;s.combo++;s.maxCombo=Math.max(s.maxCombo,s.combo);
@@ -214,7 +216,7 @@ function bg(menu){const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#2
 function cards(){const n=FOES.length,gap=12,w=Math.min(W-32,380),h=Math.min(112,(H*.62-gap*n)/n),x=(W-w)/2,y0=H*.3;return FOES.map((f,i)=>({x,y:y0+i*(h+gap),w,h}));}
 function drawMenu(){bg(true);ctx.textAlign='center';ctx.fillStyle='#ffd166';ctx.font=`900 ${Math.min(52,W/8)}px ${FONT}`;ctx.fillText('解气拳王',W/2,H*.13);
   ctx.fillStyle='#fff';ctx.font=`${15}px ${FONT}`;ctx.fillText('选一个讨厌鬼，打到他闭嘴',W/2,H*.13+30);
-  ctx.fillStyle='rgba(255,255,255,.6)';ctx.font=`${13}px ${FONT}`;ctx.fillText('点对手=出拳 · 上滑=上勾拳 · 左右滑=闪避',W/2,H*.13+54);
+  ctx.fillStyle='rgba(255,255,255,.6)';ctx.font=`${13}px ${FONT}`;ctx.fillText('点屏幕=出拳 · 往上划=重拳 · 看到“!”左右划=闪避',W/2,H*.13+54);
   cards().forEach((c,i)=>{const f=FOES[i];ctx.fillStyle='rgba(255,255,255,.08)';rr(c.x,c.y,c.w,c.h,16);ctx.fill();ctx.fillStyle=f.col;rr(c.x,c.y,8,c.h,4);ctx.fill();
     ctx.textAlign='left';ctx.fillStyle='#fff';ctx.font=`bold 20px ${FONT}`;ctx.fillText(f.name,c.x+22,c.y+c.h*.36);
     ctx.fillStyle=f.col;ctx.font=`14px ${FONT}`;ctx.fillText(f.tag,c.x+22,c.y+c.h*.58);
@@ -227,6 +229,7 @@ function draw(){
   bg();drawFoe();drawGloves();ctx.restore();drawFx();
   const s=S,m=16;bar(m,40,W/2-m-8,14,s.php/100,'#06d6a0','你',false);bar(W/2+8,40,W/2-m-8,14,s.hp/s.foe.hp,'#ff4d6d',s.foe.name,true);
   ctx.textAlign='center';ctx.fillStyle='#fff';ctx.font=`bold 15px ${FONT}`;ctx.fillText(s.t.toFixed(1)+'s',W/2,30);
+  if(s.punches<6&&s.mode==='fight'){ctx.fillStyle=`rgba(255,255,255,${.6+.4*Math.sin(s.t*6)})`;ctx.font=`bold 20px ${FONT}`;ctx.fillText('👆 点屏幕任意位置 = 出拳',W/2,H*.66);ctx.font=`15px ${FONT}`;ctx.fillText('快速往上划 = 重拳',W/2,H*.66+26);}
   if(s.combo>2){ctx.fillStyle='#ff6b9d';ctx.font=`900 ${22}px ${FONT}`;ctx.fillText(s.combo+' 连击',W/2,80);}
   if(s.counter>0){ctx.fillStyle='#06d6a0';ctx.font=`bold 16px ${FONT}`;ctx.fillText('反击伤害 ×2',W/2,104);}
   if(flash>0){ctx.fillStyle=`rgba(255,40,70,${flash*.35})`;ctx.fillRect(0,0,W,H);}
